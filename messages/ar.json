@@ -1,0 +1,49 @@
+{
+  "nav": {
+    "dashboard": "لوحة التحكم",
+    "doctors": "الأطباء",
+    "events": "الفعاليات",
+    "reports": "التقارير",
+    "signOut": "تسجيل الخروج",
+    "scanner": "فتح الماسح"
+  },
+  "dashboard": {
+    "welcome": "مرحباً، {name}",
+    "signedInAs": "مسجل الدخول كـ {role}",
+    "totalDoctors": "إجمالي الأطباء",
+    "upcomingEvents": "الفعاليات القادمة",
+    "scheduledAttendances": "الحضور المجدول",
+    "checkedIn": "تم التسجيل",
+    "checkInRate": "معدل الحضور",
+    "dispatchSuccess": "نجاح الإرسال",
+    "noShowRate": "معدل عدم الحضور",
+    "failedDispatches": "الإرسالات الفاشلة"
+  },
+  "common": {
+    "loading": "جار التحميل...",
+    "error": "حدث خطأ ما",
+    "save": "حفظ",
+    "cancel": "إلغاء",
+    "delete": "حذف",
+    "edit": "تعديل",
+    "search": "بحث",
+    "noResults": "لا توجد نتائج",
+    "actions": "إجراءات"
+  },
+  "scan": {
+    "title": "ماسح المندوب الطبي",
+    "pointCamera": "وجّه الكاميرا إلى رمز QR الخاص بالطبيب",
+    "validating": "جار التحقق...",
+    "confirmIdentity": "تأكيد الهوية:",
+    "confirmCheckIn": "تأكيد التسجيل",
+    "scanNext": "مسح التالي",
+    "attendanceMarked": "تم تسجيل الحضور",
+    "alreadyCheckedIn": "تم التسجيل بالفعل",
+    "offline": "غير متصل",
+    "online": "متصل",
+    "queued": "في الانتظار",
+    "manualEntry": "إدخال الرمز يدوياً",
+    "backToCamera": "← العودة للكاميرا",
+    "verifyPhoto": "⚠️ تحقق من تطابق الصورة مع الشخص قبل التأكيد."
+  }
+}

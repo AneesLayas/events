@@ -1,0 +1,217 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+// ── Enums ──────────────────────────────────────────
+
+enum Role {
+  ADMIN
+  VIEWER
+  MED_REP
+}
+
+enum AttendanceStatus {
+  PENDING
+  QUEUED
+  SENT
+  DELIVERED
+  READ
+  FAILED
+  CHECKED_IN
+  CANCELLED
+}
+
+enum CheckInMethod {
+  QR_SCAN
+  MANUAL
+}
+
+enum CheckInResult {
+  SUCCESS
+  ALREADY_CHECKED_IN
+  WRONG_DAY
+  WRONG_EVENT
+  INVALID_TOKEN
+  NOT_SCHEDULED
+}
+
+// ── User (staff: admins, viewers, med reps) ───────
+
+model User {
+  id            String   @id @default(uuid())
+  email         String   @unique
+  name          String
+  role          Role     @default(VIEWER)
+  passwordHash  String?
+  emailVerified DateTime?
+  image         String?
+  createdAt     DateTime @default(now())
+  updatedAt     DateTime @updatedAt
+
+  accounts       Account[]
+  sessions       Session[]
+  eventStaff     EventStaff[]
+  checkInLogs    CheckInLog[]
+  checkedInRecords EventAttendance[] @relation("CheckedInBy")
+
+  @@map("users")
+}
+
+// ── Auth.js Prisma Adapter models ─────────────────
+
+model Account {
+  id                String  @id @default(uuid())
+  userId            String
+  type              String
+  provider          String
+  providerAccountId String
+  refresh_token     String?
+  access_token      String?
+  expires_at        Int?
+  token_type        String?
+  scope             String?
+  id_token          String?
+  session_state     String?
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([provider, providerAccountId])
+  @@map("accounts")
+}
+
+model Session {
+  id           String   @id @default(uuid())
+  sessionToken String   @unique
+  userId       String
+  expires      DateTime
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@map("sessions")
+}
+
+model VerificationToken {
+  identifier String
+  token      String   @unique
+  expires    DateTime
+
+  @@unique([identifier, token])
+  @@map("verification_tokens")
+}
+
+// ── Doctor ─────────────────────────────────────────
+
+model Doctor {
+  id              String    @id @default(uuid())
+  name            String
+  whatsappNumber  String    @unique
+  specialty       String?
+  photoUrl        String?
+  whatsappOptIn   Boolean   @default(false)
+  optInRecordedAt DateTime?
+  deletedAt       DateTime?
+  createdAt       DateTime  @default(now())
+  updatedAt       DateTime  @updatedAt
+
+  attendances EventAttendance[]
+  checkInLogs  CheckInLog[]
+
+  @@index([whatsappNumber])
+  @@map("doctors")
+}
+
+// ── Event ──────────────────────────────────────────
+
+model Event {
+  id             String    @id @default(uuid())
+  name           String
+  startDate      DateTime
+  endDate        DateTime
+  location       String
+  locationUrl    String?
+  description    String?
+  timezone       String    @default("Africa/Tripoli")
+  capacityPerDay Int?
+  deletedAt      DateTime?
+  createdAt      DateTime  @default(now())
+  updatedAt      DateTime  @updatedAt
+
+  staff       EventStaff[]
+  attendances EventAttendance[]
+
+  /// Check constraint: endDate >= startDate (enforced via migration SQL)
+  @@map("events")
+}
+
+// ── EventStaff (which reps work which events) ──────
+
+model EventStaff {
+  id      String @id @default(uuid())
+  userId  String
+  eventId String
+  user    User   @relation(fields: [userId], references: [id], onDelete: Cascade)
+  event   Event  @relation(fields: [eventId], references: [id], onDelete: Cascade)
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@unique([userId, eventId])
+  @@map("event_staff")
+}
+
+// ── EventAttendance ────────────────────────────────
+
+model EventAttendance {
+  id               String            @id @default(uuid())
+  doctorId         String
+  eventId          String
+  attendanceDate   DateTime
+  qrToken          String            @unique
+  qrTokenRevoked   Boolean           @default(false)
+  qrImageUrl       String?
+  status           AttendanceStatus  @default(PENDING)
+  whatsappMessageId String?
+  failureReason    String?
+  sentAt           DateTime?
+  deliveredAt      DateTime?
+  readAt           DateTime?
+  checkedInAt      DateTime?
+  checkedInById    String?
+  checkInMethod    CheckInMethod?
+  createdAt        DateTime          @default(now())
+  updatedAt        DateTime          @updatedAt
+
+  doctor         Doctor             @relation(fields: [doctorId], references: [id], onDelete: Cascade)
+  event          Event              @relation(fields: [eventId], references: [id], onDelete: Cascade)
+  checkedInBy    User?              @relation("CheckedInBy", fields: [checkedInById], references: [id])
+  checkInLogs    CheckInLog[]
+
+  @@unique([doctorId, eventId, attendanceDate])
+  @@index([eventId])
+  @@index([doctorId])
+  @@index([status])
+  @@map("event_attendances")
+}
+
+// ── CheckInLog (audit — every scan attempt) ────────
+
+model CheckInLog {
+  id           String        @id @default(uuid())
+  attendanceId String?
+  repId        String
+  result       CheckInResult
+  scannedAt    DateTime      @default(now())
+  deviceInfo   String?
+
+  attendance   EventAttendance? @relation(fields: [attendanceId], references: [id])
+  rep          User             @relation(fields: [repId], references: [id])
+  doctor       Doctor?          @relation(fields: [doctorId], references: [id], onDelete: SetNull)
+  doctorId     String?
+
+  @@map("check_in_logs")
+}

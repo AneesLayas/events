@@ -1,0 +1,28 @@
+// Type augmentations for next-auth v5
+// These must be in a .d.ts file for TypeScript module augmentation
+
+import { Role } from "@prisma/client";
+import "next-auth";
+import "next-auth/jwt";
+
+declare module "next-auth" {
+  interface Session {
+    user: {
+      id: string;
+      email: string;
+      name: string;
+      role: Role;
+    };
+  }
+
+  interface User {
+    role: Role;
+  }
+}
+
+declare module "next-auth/jwt" {
+  interface JWT {
+    id: string;
+    role: Role;
+  }
+}

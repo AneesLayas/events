@@ -1,0 +1,18 @@
+{
+  "name": "Med Rep Scanner",
+  "short_name": "Scanner",
+  "description": "QR scanner for checking in doctors at events",
+  "start_url": "/scan",
+  "display": "standalone",
+  "orientation": "portrait",
+  "background_color": "#09090b",
+  "theme_color": "#09090b",
+  "icons": [
+    {
+      "src": "/icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}

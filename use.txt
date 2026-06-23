@@ -1,0 +1,22 @@
+Login: admin@eventorganizer.com / admin123 · rep@eventorganizer.com / rep123 · viewer@eventorganizer.com / viewer123
+
+Assumptions recorded (§11 open decisions)
+Auth: credentials provider (SSO not implemented — provider wired for future)
+Storage: local filesystem (S3-ready abstraction, switches with real STORAGE_* creds)
+Check-in: two-step validate→confirm (the safer default)
+Doctor photo: optional (UI supports it for identity verification)
+Walk-ins: admin-only scheduling; reps can manually check in assigned doctors
+Wrong-day scans: hard reject (no admin override toggle yet)
+Languages: English + Arabic (RTL) ✅
+Tenancy: single-tenant
+Notable security decisions (§5, §9)
+QR encodes an opaque signed token, never a clickable URL (prevents WhatsApp preview auto-check-in)
+GET never mutates state — all check-in via authenticated POST
+Event scoping enforced server-side; admins bypass assignment checks
+Every check-in attempt audited in CheckInLog
+Reschedule revokes old tokens — stale QR can never check in
+Webhook signatures verified with HMAC-SHA256 timing-safe comparison
+What needs real credentials to go live
+WHATSAPP_* vars → activates real Meta Cloud API (currently mock mode)
+REDIS_URL → activates BullMQ worker (currently in-memory queue)
+STORAGE_* vars → activates S3 (currently local filesystem)

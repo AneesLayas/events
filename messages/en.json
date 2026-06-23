@@ -1,0 +1,49 @@
+{
+  "nav": {
+    "dashboard": "Dashboard",
+    "doctors": "Doctors",
+    "events": "Events",
+    "reports": "Reports",
+    "signOut": "Sign Out",
+    "scanner": "Open Scanner"
+  },
+  "dashboard": {
+    "welcome": "Welcome, {name}",
+    "signedInAs": "Signed in as {role}",
+    "totalDoctors": "Total Doctors",
+    "upcomingEvents": "Upcoming Events",
+    "scheduledAttendances": "Scheduled Attendances",
+    "checkedIn": "Checked In",
+    "checkInRate": "Check-in Rate",
+    "dispatchSuccess": "Dispatch Success",
+    "noShowRate": "No-show Rate",
+    "failedDispatches": "Failed Dispatches"
+  },
+  "common": {
+    "loading": "Loading...",
+    "error": "Something went wrong",
+    "save": "Save",
+    "cancel": "Cancel",
+    "delete": "Delete",
+    "edit": "Edit",
+    "search": "Search",
+    "noResults": "No results found",
+    "actions": "Actions"
+  },
+  "scan": {
+    "title": "Med Rep Scanner",
+    "pointCamera": "Point the camera at the doctor's QR code",
+    "validating": "Validating...",
+    "confirmIdentity": "Confirm identity:",
+    "confirmCheckIn": "Confirm Check-In",
+    "scanNext": "Scan Next",
+    "attendanceMarked": "Attendance marked",
+    "alreadyCheckedIn": "Already checked in",
+    "offline": "Offline",
+    "online": "Online",
+    "queued": "queued",
+    "manualEntry": "Manual token entry",
+    "backToCamera": "← Back to camera",
+    "verifyPhoto": "⚠️ Verify the photo matches the person before confirming."
+  }
+}
