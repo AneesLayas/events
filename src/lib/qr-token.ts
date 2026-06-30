@@ -28,18 +28,18 @@ function sign(data: string): string {
 }
 
 export interface QrTokenPayload {
-  /** attendanceId this token authorizes check-in for */
-  aid: string;
+  /** registrationId this token authorizes check-in for */
+  rid: string;
   /** issued-at timestamp (ms) */
   iat: number;
 }
 
 /**
- * Sign a QR token binding the attendanceId.
+ * Sign a QR token binding the registrationId.
  */
-export function signQrToken(attendanceId: string): string {
+export function signQrToken(registrationId: string): string {
   const payload: QrTokenPayload = {
-    aid: attendanceId,
+    rid: registrationId,
     iat: Date.now(),
   };
   const encodedHeader = base64UrlEncode(JSON.stringify(HEADER));
@@ -69,7 +69,7 @@ export function verifyQrToken(token: string): QrTokenPayload | null {
 
   try {
     const payload = JSON.parse(base64UrlDecode(encodedPayload).toString()) as QrTokenPayload;
-    if (typeof payload.aid !== "string" || typeof payload.iat !== "number") return null;
+    if (typeof payload.rid !== "string" || typeof payload.iat !== "number") return null;
     return payload;
   } catch {
     return null;

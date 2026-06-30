@@ -7,9 +7,8 @@ async function main() {
   console.log("🧹 Cleaning up previous fake data...");
 
   // Delete previous test data
-  await prisma.eventAttendance.deleteMany({
-    where: { eventId: { in: ["test-event-001", "test-event-002", "test-event-003", "real-event-001", "real-event-002", "real-event-003"] } }
-  });
+  await prisma.scheduledDay.deleteMany({});
+  await prisma.eventRegistration.deleteMany({});
   
   await prisma.event.deleteMany({
     where: { id: { in: ["test-event-001", "test-event-002", "test-event-003"] } }
@@ -121,21 +120,34 @@ async function main() {
       if (doctorIdx >= doctors.length) break;
       
       const doc = doctors[doctorIdx++];
-      await prisma.eventAttendance.upsert({
+      
+      const registration = await prisma.eventRegistration.upsert({
         where: {
-          doctorId_eventId_attendanceDate: {
+          doctorId_eventId: {
             doctorId: doc.id,
             eventId: firstEvent.id,
-            attendanceDate: date,
           },
         },
         update: {},
         create: {
           doctorId: doc.id,
           eventId: firstEvent.id,
-          attendanceDate: date,
           qrToken: randomBytes(32).toString("hex"),
           status: "PENDING",
+        },
+      });
+
+      await prisma.scheduledDay.upsert({
+        where: {
+          registrationId_attendanceDate: {
+            registrationId: registration.id,
+            attendanceDate: date,
+          },
+        },
+        update: {},
+        create: {
+          registrationId: registration.id,
+          attendanceDate: date,
         },
       });
     }

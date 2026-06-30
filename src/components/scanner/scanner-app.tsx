@@ -12,12 +12,15 @@ interface ValidateResponse {
   ok: boolean;
   result: string;
   message?: string;
-  attendance?: {
+  registration?: {
     id: string;
     status: string;
-    attendanceDate: string;
-    checkedInAt: string | null;
-    checkedInByName: string | null;
+    scheduledDays: {
+      id: string;
+      attendanceDate: string;
+      checkedInAt: string | null;
+      checkedInByName: string | null;
+    }[];
   };
   doctor?: {
     id: string;
@@ -162,7 +165,7 @@ export function ScannerApp({ user }: ScannerAppProps) {
 
   const handleConfirm = async () => {
     if (state.phase !== "confirm") return;
-    const attendanceId = state.data.attendance!.id;
+    const attendanceId = state.data.registration!.id;
     const token = state.token;
     try {
       const res = await fetch("/api/checkin/confirm", {
@@ -279,7 +282,9 @@ export function ScannerApp({ user }: ScannerAppProps) {
               <div className="rounded-lg bg-slate-50 px-4 py-3 text-sm text-slate-700 border border-slate-100 text-center font-medium">
                 {state.data.event.name}
                 <br />
-                <span className="text-slate-500 text-xs">{state.data.attendance?.attendanceDate.slice(0, 10)}</span>
+                <span className="text-slate-500 text-xs">
+                  {state.data.registration?.scheduledDays.map(d => d.attendanceDate.slice(0, 10)).join(" & ")}
+                </span>
               </div>
             )}
             
@@ -310,7 +315,7 @@ export function ScannerApp({ user }: ScannerAppProps) {
               <p className="text-2xl font-bold text-slate-900">{state.data.doctor.name}</p>
               <p className="text-emerald-700 font-medium mt-2">
                 {state.data.result === "ALREADY_CHECKED_IN"
-                  ? `Already checked in${state.data.attendance?.checkedInByName ? ` by ${state.data.attendance.checkedInByName}` : ""}`
+                  ? state.data.message || "Already checked in"
                   : "Attendance successfully recorded!"}
               </p>
             </div>
@@ -404,11 +409,11 @@ function SyncQueueButton({ onSynced }: { onSynced: () => void }) {
         });
         const data: ValidateResponse = await validateRes.json();
         
-        if (data.result === "SUCCESS" && data.attendance) {
+        if (data.result === "SUCCESS" && data.registration) {
           await fetch("/api/checkin/confirm", {
             method: "POST",
             headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ attendanceId: data.attendance.id, method: "QR_SCAN", token }),
+            body: JSON.stringify({ attendanceId: data.registration.id, method: "QR_SCAN", token }),
           });
         }
         await removeFromQueue(token);

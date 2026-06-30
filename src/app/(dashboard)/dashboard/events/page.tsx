@@ -16,7 +16,7 @@ export default async function EventsPage() {
     capacityPerDay: e.capacityPerDay,
     startLabel: format(e.startDate, e.timezone),
     endLabel: format(e.endDate, e.timezone),
-    doctorCount: e._count.attendances,
+    doctorCount: e._count.registrations,
     staffCount: e._count.staff,
   }));
 

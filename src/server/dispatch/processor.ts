@@ -16,83 +16,85 @@ import type { DispatchJob } from "./queue";
  * - Updates status with wamid or failure reason
  */
 export async function processDispatchJob(job: DispatchJob): Promise<void> {
-  const { attendanceId, type } = job;
-  logger.info({ attendanceId, type }, "[dispatch] processing job");
+  const { registrationId, type } = job;
+  logger.info({ registrationId, type }, "[dispatch] processing job");
 
-  const attendance = await db.eventAttendance.findUnique({
-    where: { id: attendanceId },
-    include: { doctor: true, event: true },
+  const registration = await db.eventRegistration.findUnique({
+    where: { id: registrationId },
+    include: { doctor: true, event: true, scheduledDays: { orderBy: { attendanceDate: 'asc' } } },
   });
 
-  if (!attendance) {
-    logger.error({ attendanceId }, "[dispatch] attendance not found");
+  if (!registration) {
+    logger.error({ registrationId }, "[dispatch] registration not found");
     return;
   }
 
   // Idempotency: skip if already sent (unless explicit resend)
-  if (type !== "resend" && ["SENT", "DELIVERED", "READ"].includes(attendance.status)) {
-    logger.info({ attendanceId, status: attendance.status }, "[dispatch] already sent, skipping");
+  if (type !== "resend" && ["SENT", "DELIVERED", "READ"].includes(registration.status)) {
+    logger.info({ registrationId, status: registration.status }, "[dispatch] already sent, skipping");
     return;
   }
 
   // Only dispatch to opted-in doctors
-  if (!attendance.doctor.whatsappOptIn) {
-    await db.eventAttendance.update({
-      where: { id: attendanceId },
+  if (!registration.doctor.whatsappOptIn) {
+    await db.eventRegistration.update({
+      where: { id: registrationId },
       data: { status: "FAILED", failureReason: "Doctor has not opted in to WhatsApp" },
     });
-    logger.warn({ attendanceId }, "[dispatch] doctor not opted in");
+    logger.warn({ registrationId }, "[dispatch] doctor not opted in");
     return;
   }
 
-  // Don't dispatch cancelled/checked-in
-  if (attendance.status === "CANCELLED" || attendance.status === "CHECKED_IN") {
-    logger.info({ attendanceId, status: attendance.status }, "[dispatch] cancelled/checked-in, skipping");
+  // Don't dispatch cancelled
+  if (registration.status === "CANCELLED") {
+    logger.info({ registrationId, status: registration.status }, "[dispatch] cancelled, skipping");
     return;
   }
 
   // Mark as QUEUED
-  await db.eventAttendance.update({
-    where: { id: attendanceId },
+  await db.eventRegistration.update({
+    where: { id: registrationId },
     data: { status: "QUEUED" },
   });
 
   try {
     // 1. Generate signed QR token + render PNG
-    const signedToken = signQrToken(attendanceId);
+    const signedToken = signQrToken(registrationId);
     // Update qrToken to the signed version (the opaque lookup value)
-    await db.eventAttendance.update({
-      where: { id: attendanceId },
+    await db.eventRegistration.update({
+      where: { id: registrationId },
       data: { qrToken: signedToken },
     });
 
-    let qrUrl = attendance.qrImageUrl;
+    let qrUrl = registration.qrImageUrl;
     if (!qrUrl) {
       const png = await renderQrPng(signedToken);
-      const key = `${attendanceId}.png`;
+      const key = `${registrationId}.png`;
       const result = await getStorage().upload(key, png, "image/png");
       qrUrl = result.url;
-      await db.eventAttendance.update({
-        where: { id: attendanceId },
+      await db.eventRegistration.update({
+        where: { id: registrationId },
         data: { qrImageUrl: qrUrl },
       });
     }
 
     // 2. Send via WhatsApp
-    const dateLabel = format(attendance.attendanceDate, attendance.event.timezone);
+    const dateLabels = registration.scheduledDays.map(d => format(d.attendanceDate, registration.event.timezone)).join(" & ");
+    
+    // Fallback message text if template isn't setup perfectly for multiple dates
+    // Ideally your template allows a long string for the date variable
     const sendResult = await sendWhatsAppMessage({
-      to: attendance.doctor.whatsappNumber,
+      to: registration.doctor.whatsappNumber,
       templateName: process.env.WHATSAPP_TEMPLATE_NAME || "event_qr",
       languageCode: "en",
-      doctorName: attendance.doctor.name,
-      dateLabel,
-      // qrUrl could be uploaded to Meta for a media ID; using URL for now
+      doctorName: registration.doctor.name,
+      dateLabel: dateLabels,
     });
 
     // 3. Update status
     if (sendResult.success) {
-      await db.eventAttendance.update({
-        where: { id: attendanceId },
+      await db.eventRegistration.update({
+        where: { id: registrationId },
         data: {
           status: "SENT",
           sentAt: new Date(),
@@ -100,23 +102,23 @@ export async function processDispatchJob(job: DispatchJob): Promise<void> {
           failureReason: null,
         },
       });
-      logger.info({ attendanceId, wamid: sendResult.wamid }, "[dispatch] sent successfully");
+      logger.info({ registrationId, wamid: sendResult.wamid }, "[dispatch] sent successfully");
     } else {
-      await db.eventAttendance.update({
-        where: { id: attendanceId },
+      await db.eventRegistration.update({
+        where: { id: registrationId },
         data: {
           status: "FAILED",
           failureReason: `${sendResult.errorCode || "ERR"}: ${sendResult.error}`,
         },
       });
-      logger.error({ attendanceId, error: sendResult.error }, "[dispatch] send failed");
+      logger.error({ registrationId, error: sendResult.error }, "[dispatch] send failed");
     }
   } catch (e) {
     const msg = e instanceof Error ? e.message : "Unknown error";
-    await db.eventAttendance.update({
-      where: { id: attendanceId },
+    await db.eventRegistration.update({
+      where: { id: registrationId },
       data: { status: "FAILED", failureReason: msg },
     });
-    logger.error({ attendanceId, error: msg }, "[dispatch] job error");
+    logger.error({ registrationId, error: msg }, "[dispatch] job error");
   }
 }

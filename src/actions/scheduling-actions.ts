@@ -31,19 +31,38 @@ function generateQrToken(): string {
 export async function getEventRoster(eventId: string) {
   await requireRole("ADMIN", "VIEWER", "MED_REP");
 
-  const attendances = await db.eventAttendance.findMany({
+  const registrations = await db.eventRegistration.findMany({
     where: { eventId, status: { not: "CANCELLED" } },
-    include: { doctor: true, checkedInBy: true },
-    orderBy: { attendanceDate: "asc" },
+    include: { doctor: true, scheduledDays: { include: { checkedInBy: true } } },
   });
 
-  // Group by date string
-  const byDay = new Map<string, typeof attendances>();
-  for (const a of attendances) {
-    const key = a.attendanceDate.toISOString().slice(0, 10);
-    if (!byDay.has(key)) byDay.set(key, []);
-    byDay.get(key)!.push(a);
+  // Group by date string (extract from scheduledDays)
+  const byDay = new Map<string, any[]>();
+  for (const reg of registrations) {
+    for (const day of reg.scheduledDays) {
+      const key = day.attendanceDate.toISOString().slice(0, 10);
+      if (!byDay.has(key)) byDay.set(key, []);
+      // Push a flat object mimicking the old EventAttendance for the UI
+      byDay.get(key)!.push({
+        id: reg.id,
+        doctorId: reg.doctorId,
+        eventId: reg.eventId,
+        attendanceDate: day.attendanceDate,
+        status: reg.status,
+        qrImageUrl: reg.qrImageUrl,
+        doctor: reg.doctor,
+        checkedInAt: day.checkedInAt,
+        checkedInBy: day.checkedInBy,
+        scheduledDayId: day.id,
+      });
+    }
   }
+  
+  // Sort doctors within each day
+  for (const [key, list] of byDay.entries()) {
+    list.sort((a, b) => a.doctor.name.localeCompare(b.doctor.name));
+  }
+
   return byDay;
 }
 
@@ -74,7 +93,7 @@ export async function scheduleDoctor(
     return { ok: false, error: "Event not found", fieldErrors: { eventId: "Event not found" } };
   }
 
-  // Parse the date as a UTC day (matching how attendanceDate is stored)
+  // Parse the date as a UTC day
   const date = new Date(`${attendanceDate}T00:00:00Z`);
   const startDay = new Date(`${event.startDate.toISOString().slice(0, 10)}T00:00:00Z`);
   const endDay = new Date(`${event.endDate.toISOString().slice(0, 10)}T00:00:00Z`);
@@ -95,8 +114,11 @@ export async function scheduleDoctor(
 
   // Enforce capacity per day if set
   if (event.capacityPerDay) {
-    const count = await db.eventAttendance.count({
-      where: { eventId, attendanceDate: date, status: { not: "CANCELLED" } },
+    const count = await db.scheduledDay.count({
+      where: {
+        attendanceDate: date,
+        registration: { eventId, status: { not: "CANCELLED" } }
+      },
     });
     if (count >= event.capacityPerDay) {
       return {
@@ -107,62 +129,53 @@ export async function scheduleDoctor(
     }
   }
 
-  // Check for an existing cancelled record — restore it instead of creating a new one
-  // (avoids unique constraint violation on doctorId+eventId+attendanceDate)
-  const existing = await db.eventAttendance.findUnique({
-    where: {
-      doctorId_eventId_attendanceDate: { doctorId, eventId, attendanceDate: date },
-    },
-  });
-
-  if (existing) {
-    if (existing.status === "CANCELLED") {
-      // Restore the cancelled attendance with a fresh token
-      await db.eventAttendance.update({
-        where: { id: existing.id },
-        data: {
-          status: "PENDING",
-          qrToken: generateQrToken(),
-          qrTokenRevoked: false,
-          sentAt: null,
-          deliveredAt: null,
-          readAt: null,
-          checkedInAt: null,
-          whatsappMessageId: null,
-          failureReason: null,
-        },
-      });
-      revalidatePath(`/dashboard/events/${eventId}`);
-      return { ok: true, data: { id: existing.id } };
-    }
-    // Active (non-cancelled) record exists
-    return {
-      ok: false,
-      error: "This doctor is already scheduled for this day",
-      fieldErrors: { doctorId: "Already scheduled for this day" },
-    };
-  }
-
   try {
-    const attendance = await db.eventAttendance.create({
-      data: {
+    // Upsert the EventRegistration (one per doctor per event)
+    const registration = await db.eventRegistration.upsert({
+      where: {
+        doctorId_eventId: { doctorId, eventId },
+      },
+      update: {
+        // If they were cancelled, restore them
+        ...(true ? {
+          status: "PENDING",
+          qrTokenRevoked: false,
+        } : {})
+      },
+      create: {
         doctorId,
         eventId,
-        attendanceDate: date,
         qrToken: generateQrToken(),
         status: "PENDING",
       },
     });
-    revalidatePath(`/dashboard/events/${eventId}`);
-    return { ok: true, data: { id: attendance.id } };
-  } catch (e) {
-    if (isUniqueViolation(e)) {
+
+    // Check if day already scheduled
+    const existingDay = await db.scheduledDay.findUnique({
+      where: {
+        registrationId_attendanceDate: { registrationId: registration.id, attendanceDate: date },
+      },
+    });
+
+    if (existingDay) {
       return {
         ok: false,
         error: "This doctor is already scheduled for this day",
         fieldErrors: { doctorId: "Already scheduled for this day" },
       };
     }
+
+    // Add the day
+    await db.scheduledDay.create({
+      data: {
+        registrationId: registration.id,
+        attendanceDate: date,
+      },
+    });
+
+    revalidatePath(`/dashboard/events/${eventId}`);
+    return { ok: true, data: { id: registration.id } };
+  } catch (e) {
     console.error("scheduleDoctor error:", e);
     return { ok: false, error: "Failed to schedule doctor" };
   }
@@ -170,19 +183,33 @@ export async function scheduleDoctor(
 
 /**
  * Remove a doctor from a scheduled day (cancel attendance).
- * Revokes the QR token so it can no longer check in.
+ * If it's the last day, revokes the QR token and cancels the registration.
  */
-export async function cancelAttendance(attendanceId: string): Promise<ActionResult> {
+export async function cancelAttendance(scheduledDayId: string): Promise<ActionResult> {
   await requireRole("ADMIN");
 
   try {
-    await db.eventAttendance.update({
-      where: { id: attendanceId },
-      data: {
-        status: "CANCELLED",
-        qrTokenRevoked: true,
-      },
+    const day = await db.scheduledDay.findUnique({
+      where: { id: scheduledDayId },
+      include: { registration: { include: { scheduledDays: true } } },
     });
+
+    if (!day) return { ok: false, error: "Day not found" };
+
+    // Remove the scheduled day
+    await db.scheduledDay.delete({ where: { id: scheduledDayId } });
+
+    // If this was the only day left, cancel the entire registration
+    if (day.registration.scheduledDays.length <= 1) {
+      await db.eventRegistration.update({
+        where: { id: day.registrationId },
+        data: {
+          status: "CANCELLED",
+          qrTokenRevoked: true,
+        },
+      });
+    }
+
     revalidatePath(`/dashboard/events`);
     return { ok: true, data: undefined };
   } catch (e) {
@@ -259,30 +286,30 @@ export async function removeStaff(assignmentId: string): Promise<ActionResult> {
  * Returns the QR token string + a base64 data-URL of the PNG image.
  * The QR encodes the opaque signed token only (§5) — never a URL.
  */
-export async function getQrCodeForAttendance(
-  attendanceId: string
+export async function getQrCodeForRegistration(
+  registrationId: string
 ): Promise<ActionResult<{ qrToken: string; dataUrl: string; doctorName: string; date: string }>> {
   await requireRole("ADMIN", "VIEWER", "MED_REP");
 
-  const attendance = await db.eventAttendance.findUnique({
-    where: { id: attendanceId },
-    include: { doctor: true, event: true },
+  const registration = await db.eventRegistration.findUnique({
+    where: { id: registrationId },
+    include: { doctor: true, event: true, scheduledDays: { orderBy: { attendanceDate: "asc" } } },
   });
 
-  if (!attendance) {
-    return { ok: false, error: "Attendance record not found" };
+  if (!registration) {
+    return { ok: false, error: "Registration record not found" };
   }
 
-  if (attendance.qrTokenRevoked) {
+  if (registration.qrTokenRevoked) {
     return { ok: false, error: "QR token has been revoked. Reschedule the doctor to generate a new one." };
   }
 
   // Use existing signed token, or generate a fresh one if not yet signed
-  let token = attendance.qrToken;
+  let token = registration.qrToken;
   if (!token || !token.includes(".")) {
-    token = signQrToken(attendanceId);
-    await db.eventAttendance.update({
-      where: { id: attendanceId },
+    token = signQrToken(registrationId);
+    await db.eventRegistration.update({
+      where: { id: registrationId },
       data: { qrToken: token },
     });
   }
@@ -291,13 +318,17 @@ export async function getQrCodeForAttendance(
   const base64 = pngBuffer.toString("base64");
   const dataUrl = `data:image/png;base64,${base64}`;
 
+  const dates = registration.scheduledDays
+    .map((d: { attendanceDate: Date }) => d.attendanceDate.toISOString().slice(0, 10))
+    .join(", ");
+
   return {
     ok: true,
     data: {
       qrToken: token,
       dataUrl,
-      doctorName: attendance.doctor.name,
-      date: attendance.attendanceDate.toISOString().slice(0, 10),
+      doctorName: registration.doctor.name,
+      date: dates,
     },
   };
 }

@@ -48,7 +48,7 @@ export async function handleWebhookPayload(rawBody: string): Promise<{ ok: boole
       if (!statuses) continue;
 
       for (const status of statuses) {
-        await updateAttendanceStatus(status);
+        await updateRegistrationStatus(status);
       }
     }
   }
@@ -56,15 +56,15 @@ export async function handleWebhookPayload(rawBody: string): Promise<{ ok: boole
   return { ok: true };
 }
 
-async function updateAttendanceStatus(status: WebhookStatus): Promise<void> {
+async function updateRegistrationStatus(status: WebhookStatus): Promise<void> {
   const wamid = status.id;
 
-  const attendance = await db.eventAttendance.findFirst({
+  const registration = await db.eventRegistration.findFirst({
     where: { whatsappMessageId: wamid },
   });
 
-  if (!attendance) {
-    logger.warn({ wamid }, "[webhook] no attendance for wamid (may be from another source)");
+  if (!registration) {
+    logger.warn({ wamid }, "[webhook] no registration for wamid (may be from another source)");
     return;
   }
 
@@ -73,32 +73,32 @@ async function updateAttendanceStatus(status: WebhookStatus): Promise<void> {
   switch (status.status) {
     case "sent":
       // Already SENT from our send call; just ensure consistency
-      if (attendance.status !== "SENT") {
-        await db.eventAttendance.update({
-          where: { id: attendance.id },
+      if (registration.status !== "SENT") {
+        await db.eventRegistration.update({
+          where: { id: registration.id },
           data: { status: "SENT", sentAt: timestamp },
         });
       }
       break;
 
     case "delivered":
-      await db.eventAttendance.update({
-        where: { id: attendance.id },
+      await db.eventRegistration.update({
+        where: { id: registration.id },
         data: { status: "DELIVERED", deliveredAt: timestamp },
       });
       break;
 
     case "read":
-      await db.eventAttendance.update({
-        where: { id: attendance.id },
+      await db.eventRegistration.update({
+        where: { id: registration.id },
         data: { status: "READ", readAt: timestamp },
       });
       break;
 
     case "failed":
       const error = status.errors?.[0];
-      await db.eventAttendance.update({
-        where: { id: attendance.id },
+      await db.eventRegistration.update({
+        where: { id: registration.id },
         data: {
           status: "FAILED",
           failureReason: error ? `${error.code}: ${error.title}` : "Delivery failed",
@@ -107,5 +107,5 @@ async function updateAttendanceStatus(status: WebhookStatus): Promise<void> {
       break;
   }
 
-  logger.info({ wamid, status: status.status, attendanceId: attendance.id }, "[webhook] status updated");
+  logger.info({ wamid, status: status.status, registrationId: registration.id }, "[webhook] status updated");
 }

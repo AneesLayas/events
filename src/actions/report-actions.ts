@@ -2,7 +2,6 @@
 
 import { db } from "@/lib/db";
 import { requireRole } from "@/server/auth/guards";
-import { Prisma } from "@prisma/client";
 
 export interface DashboardMetrics {
   totalDoctors: number;
@@ -24,30 +23,42 @@ export async function getDashboardMetrics(): Promise<DashboardMetrics> {
 
   const now = new Date();
 
-  const [totalDoctors, upcomingEvents, attendances] = await Promise.all([
+  const [totalDoctors, upcomingEvents, registrations] = await Promise.all([
     db.doctor.count({ where: { deletedAt: null } }),
     db.event.count({ where: { deletedAt: null, startDate: { gte: now } } }),
-    db.eventAttendance.findMany({
+    db.eventRegistration.findMany({
       where: { status: { not: "CANCELLED" } },
-      select: { status: true },
+      select: {
+        status: true,
+        scheduledDays: { select: { checkedInAt: true } },
+      },
     }),
   ]);
 
-  const total = attendances.length;
-  const totalCheckedIn = attendances.filter((a) => a.status === "CHECKED_IN").length;
-  const totalSent = attendances.filter((a) =>
-    ["SENT", "DELIVERED", "READ", "CHECKED_IN"].includes(a.status)
+  const total = registrations.length;
+  // Count scheduled days that have been checked in
+  let totalCheckedIn = 0;
+  let totalScheduledDays = 0;
+  for (const r of registrations) {
+    for (const d of r.scheduledDays) {
+      totalScheduledDays++;
+      if (d.checkedInAt) totalCheckedIn++;
+    }
+  }
+
+  const totalSent = registrations.filter((r) =>
+    ["SENT", "DELIVERED", "READ"].includes(r.status)
   ).length;
-  const totalFailed = attendances.filter((a) => a.status === "FAILED").length;
+  const totalFailed = registrations.filter((r) => r.status === "FAILED").length;
   const totalScheduled = total;
 
-  // Check-in rate = checked in / total scheduled
-  const checkInRate = total > 0 ? (totalCheckedIn / total) * 100 : 0;
+  // Check-in rate = checked in days / total scheduled days
+  const checkInRate = totalScheduledDays > 0 ? (totalCheckedIn / totalScheduledDays) * 100 : 0;
   // Dispatch success = successfully sent / attempted (sent + failed)
   const dispatchAttempted = totalSent + totalFailed;
   const dispatchSuccessRate = dispatchAttempted > 0 ? (totalSent / dispatchAttempted) * 100 : 0;
-  // No-show = scheduled but not checked in (events in the past)
-  const noShowRate = total > 0 ? ((total - totalCheckedIn) / total) * 100 : 0;
+  // No-show = scheduled days not checked in
+  const noShowRate = totalScheduledDays > 0 ? ((totalScheduledDays - totalCheckedIn) / totalScheduledDays) * 100 : 0;
 
   return {
     totalDoctors,
@@ -76,34 +87,45 @@ export interface AttendanceReportRow {
 
 /**
  * Get detailed attendance report for an event (or all events).
+ * Flattens registrations × scheduledDays into one row per day.
  */
 export async function getAttendanceReport(eventId?: string): Promise<AttendanceReportRow[]> {
   await requireRole("ADMIN", "VIEWER");
 
-  const where: Prisma.EventAttendanceWhereInput = {};
+  const where: any = {};
   if (eventId) where.eventId = eventId;
 
-  const records = await db.eventAttendance.findMany({
+  const registrations = await db.eventRegistration.findMany({
     where,
     include: {
       doctor: true,
       event: true,
-      checkedInBy: true,
+      scheduledDays: {
+        include: { checkedInBy: true },
+        orderBy: { attendanceDate: "asc" },
+      },
     },
-    orderBy: [{ attendanceDate: "asc" }, { doctor: { name: "asc" } }],
+    orderBy: { doctor: { name: "asc" } },
   });
 
-  return records.map((r) => ({
-    doctorName: r.doctor.name,
-    whatsappNumber: r.doctor.whatsappNumber,
-    specialty: r.doctor.specialty,
-    eventName: r.event.name,
-    attendanceDate: r.attendanceDate.toISOString().slice(0, 10),
-    status: r.status,
-    checkedInAt: r.checkedInAt?.toISOString() ?? null,
-    checkedInByName: r.checkedInBy?.name ?? null,
-    checkInMethod: r.checkInMethod ?? null,
-  }));
+  const rows: AttendanceReportRow[] = [];
+  for (const r of registrations) {
+    for (const d of r.scheduledDays) {
+      rows.push({
+        doctorName: r.doctor.name,
+        whatsappNumber: r.doctor.whatsappNumber,
+        specialty: r.doctor.specialty,
+        eventName: r.event.name,
+        attendanceDate: d.attendanceDate.toISOString().slice(0, 10),
+        status: r.status,
+        checkedInAt: d.checkedInAt?.toISOString() ?? null,
+        checkedInByName: d.checkedInBy?.name ?? null,
+        checkInMethod: d.checkInMethod ?? null,
+      });
+    }
+  }
+
+  return rows;
 }
 
 /**
@@ -113,27 +135,45 @@ export async function getNoShowReport(eventId?: string): Promise<AttendanceRepor
   await requireRole("ADMIN", "VIEWER");
 
   const now = new Date();
-  const where: Prisma.EventAttendanceWhereInput = {
-    status: { notIn: ["CHECKED_IN", "CANCELLED"] },
-    attendanceDate: { lt: now },
+  const where: any = {
+    status: { notIn: ["CANCELLED"] },
   };
   if (eventId) where.eventId = eventId;
 
-  const records = await db.eventAttendance.findMany({
+  const registrations = await db.eventRegistration.findMany({
     where,
-    include: { doctor: true, event: true, checkedInBy: true },
-    orderBy: [{ attendanceDate: "asc" }, { doctor: { name: "asc" } }],
+    include: {
+      doctor: true,
+      event: true,
+      scheduledDays: {
+        where: {
+          attendanceDate: { lt: now },
+          checkedInAt: null,
+        },
+        include: { checkedInBy: true },
+        orderBy: { attendanceDate: "asc" },
+      },
+    },
+    orderBy: { doctor: { name: "asc" } },
   });
 
-  return records.map((r) => ({
-    doctorName: r.doctor.name,
-    whatsappNumber: r.doctor.whatsappNumber,
-    specialty: r.doctor.specialty,
-    eventName: r.event.name,
-    attendanceDate: r.attendanceDate.toISOString().slice(0, 10),
-    status: r.status,
-    checkedInAt: r.checkedInAt?.toISOString() ?? null,
-    checkedInByName: r.checkedInBy?.name ?? null,
-    checkInMethod: r.checkInMethod ?? null,
-  }));
+  const rows: AttendanceReportRow[] = [];
+  for (const r of registrations) {
+    for (const d of r.scheduledDays) {
+      rows.push({
+        doctorName: r.doctor.name,
+        whatsappNumber: r.doctor.whatsappNumber,
+        specialty: r.doctor.specialty,
+        eventName: r.event.name,
+        attendanceDate: d.attendanceDate.toISOString().slice(0, 10),
+        status: r.status,
+        checkedInAt: null,
+        checkedInByName: null,
+        checkInMethod: null,
+      });
+    }
+  }
+
+  return rows;
 }
+

@@ -7,12 +7,15 @@ import type { CheckInResult } from "@prisma/client";
 export interface ValidateResult {
   ok: boolean;
   result: CheckInResult;
-  attendance?: {
+  registration?: {
     id: string;
     status: string;
-    attendanceDate: string;
-    checkedInAt: string | null;
-    checkedInByName: string | null;
+    scheduledDays: {
+      id: string;
+      attendanceDate: string;
+      checkedInAt: string | null;
+      checkedInByName: string | null;
+    }[];
   };
   doctor?: {
     id: string;
@@ -47,99 +50,106 @@ export async function validateCheckIn(
     return { ok: false, result: "INVALID_TOKEN", message: "Invalid or forged QR token" };
   }
 
-  // 2. Find attendance
-  const attendance = await db.eventAttendance.findUnique({
-    where: { id: payload.aid },
-    include: { doctor: true, event: true, checkedInBy: true },
+  // 2. Find registration
+  const registration = await db.eventRegistration.findUnique({
+    where: { id: payload.rid },
+    include: { doctor: true, event: true, scheduledDays: { include: { checkedInBy: true } } },
   });
 
-  if (!attendance) {
+  if (!registration) {
     await logAttempt(repId, "INVALID_TOKEN", null, null);
-    return { ok: false, result: "INVALID_TOKEN", message: "Token does not match any attendance record" };
+    return { ok: false, result: "INVALID_TOKEN", message: "Token does not match any registration record" };
   }
 
   // 3. Check revocation
-  if (attendance.qrTokenRevoked) {
-    await logAttempt(repId, "INVALID_TOKEN", attendance.id, attendance.doctorId);
+  if (registration.qrTokenRevoked) {
+    await logAttempt(repId, "INVALID_TOKEN", registration.id, registration.doctorId);
     return { ok: false, result: "INVALID_TOKEN", message: "This QR token has been revoked" };
   }
 
   // 4. Check event assignment scoping (med reps must be assigned)
   if (repRole === "MED_REP") {
     const assigned = await db.eventStaff.findUnique({
-      where: { userId_eventId: { userId: repId, eventId: attendance.eventId } },
+      where: { userId_eventId: { userId: repId, eventId: registration.eventId } },
     });
     if (!assigned) {
-      await logAttempt(repId, "WRONG_EVENT", attendance.id, attendance.doctorId);
+      await logAttempt(repId, "WRONG_EVENT", registration.id, registration.doctorId);
       return { ok: false, result: "WRONG_EVENT", message: "You are not assigned to this event" };
     }
   }
 
-  // 5. Already checked in (idempotent — not an error)
-  if (attendance.status === "CHECKED_IN") {
-    await logAttempt(repId, "ALREADY_CHECKED_IN", attendance.id, attendance.doctorId);
-    return {
-      ok: true,
-      result: "ALREADY_CHECKED_IN",
-      attendance: {
-        id: attendance.id,
-        status: attendance.status,
-        attendanceDate: attendance.attendanceDate.toISOString(),
-        checkedInAt: attendance.checkedInAt?.toISOString() ?? null,
-        checkedInByName: attendance.checkedInBy?.name ?? null,
-      },
-      doctor: {
-        id: attendance.doctor.id,
-        name: attendance.doctor.name,
-        specialty: attendance.doctor.specialty,
-        photoUrl: attendance.doctor.photoUrl,
-        whatsappNumber: attendance.doctor.whatsappNumber,
-      },
-      event: {
-        id: attendance.event.id,
-        name: attendance.event.name,
-        timezone: attendance.event.timezone,
-        startDate: attendance.event.startDate.toISOString(),
-        endDate: attendance.event.endDate.toISOString(),
-      },
-      message: attendance.checkedInBy
-        ? `Already checked in by ${attendance.checkedInBy.name}`
-        : "Already checked in",
-    };
-  }
-
-  // 6. Check it's the right day (today in event timezone)
-  const today = todayInTimezone(attendance.event.timezone);
-  const attendanceDay = new Date(
-    `${attendance.attendanceDate.toISOString().slice(0, 10)}T00:00:00Z`
+  // 5. Check if scheduled for today
+  const today = todayInTimezone(registration.event.timezone);
+  const todayStr = today.toISOString().slice(0, 10);
+  
+  const scheduledDay = registration.scheduledDays.find(d => 
+    d.attendanceDate.toISOString().slice(0, 10) === todayStr
   );
-  if (today.toISOString().slice(0, 10) !== attendanceDay.toISOString().slice(0, 10)) {
-    await logAttempt(repId, "WRONG_DAY", attendance.id, attendance.doctorId);
+
+  const formattedScheduledDays = registration.scheduledDays.map(d => ({
+    id: d.id,
+    attendanceDate: d.attendanceDate.toISOString(),
+    checkedInAt: d.checkedInAt?.toISOString() ?? null,
+    checkedInByName: d.checkedInBy?.name ?? null,
+  }));
+
+  if (!scheduledDay) {
+    await logAttempt(repId, "WRONG_DAY", registration.id, registration.doctorId);
+    const scheduledDates = registration.scheduledDays.map(d => d.attendanceDate.toISOString().slice(0, 10)).join(", ");
     return {
       ok: false,
       result: "WRONG_DAY",
-      message: `Scheduled for ${attendance.attendanceDate.toISOString().slice(0, 10)}, not today`,
-      attendance: {
-        id: attendance.id,
-        status: attendance.status,
-        attendanceDate: attendance.attendanceDate.toISOString(),
-        checkedInAt: null,
-        checkedInByName: null,
+      message: `Not scheduled for today. Scheduled for: ${scheduledDates}`,
+      registration: {
+        id: registration.id,
+        status: registration.status,
+        scheduledDays: formattedScheduledDays,
       },
       doctor: {
-        id: attendance.doctor.id,
-        name: attendance.doctor.name,
-        specialty: attendance.doctor.specialty,
-        photoUrl: attendance.doctor.photoUrl,
-        whatsappNumber: attendance.doctor.whatsappNumber,
+        id: registration.doctor.id,
+        name: registration.doctor.name,
+        specialty: registration.doctor.specialty,
+        photoUrl: registration.doctor.photoUrl,
+        whatsappNumber: registration.doctor.whatsappNumber,
       },
       event: {
-        id: attendance.event.id,
-        name: attendance.event.name,
-        timezone: attendance.event.timezone,
-        startDate: attendance.event.startDate.toISOString(),
-        endDate: attendance.event.endDate.toISOString(),
+        id: registration.event.id,
+        name: registration.event.name,
+        timezone: registration.event.timezone,
+        startDate: registration.event.startDate.toISOString(),
+        endDate: registration.event.endDate.toISOString(),
       },
+    };
+  }
+
+  // 6. Already checked in (idempotent — not an error)
+  if (scheduledDay.checkedInAt) {
+    await logAttempt(repId, "ALREADY_CHECKED_IN", registration.id, registration.doctorId);
+    return {
+      ok: true,
+      result: "ALREADY_CHECKED_IN",
+      registration: {
+        id: registration.id,
+        status: registration.status,
+        scheduledDays: formattedScheduledDays,
+      },
+      doctor: {
+        id: registration.doctor.id,
+        name: registration.doctor.name,
+        specialty: registration.doctor.specialty,
+        photoUrl: registration.doctor.photoUrl,
+        whatsappNumber: registration.doctor.whatsappNumber,
+      },
+      event: {
+        id: registration.event.id,
+        name: registration.event.name,
+        timezone: registration.event.timezone,
+        startDate: registration.event.startDate.toISOString(),
+        endDate: registration.event.endDate.toISOString(),
+      },
+      message: scheduledDay.checkedInBy
+        ? `Already checked in by ${scheduledDay.checkedInBy.name}`
+        : "Already checked in",
     };
   }
 
@@ -147,26 +157,24 @@ export async function validateCheckIn(
   return {
     ok: true,
     result: "SUCCESS",
-    attendance: {
-      id: attendance.id,
-      status: attendance.status,
-      attendanceDate: attendance.attendanceDate.toISOString(),
-      checkedInAt: null,
-      checkedInByName: null,
+    registration: {
+      id: registration.id,
+      status: registration.status,
+      scheduledDays: formattedScheduledDays,
     },
     doctor: {
-      id: attendance.doctor.id,
-      name: attendance.doctor.name,
-      specialty: attendance.doctor.specialty,
-      photoUrl: attendance.doctor.photoUrl,
-      whatsappNumber: attendance.doctor.whatsappNumber,
+      id: registration.doctor.id,
+      name: registration.doctor.name,
+      specialty: registration.doctor.specialty,
+      photoUrl: registration.doctor.photoUrl,
+      whatsappNumber: registration.doctor.whatsappNumber,
     },
     event: {
-      id: attendance.event.id,
-      name: attendance.event.name,
-      timezone: attendance.event.timezone,
-      startDate: attendance.event.startDate.toISOString(),
-      endDate: attendance.event.endDate.toISOString(),
+      id: registration.event.id,
+      name: registration.event.name,
+      timezone: registration.event.timezone,
+      startDate: registration.event.startDate.toISOString(),
+      endDate: registration.event.endDate.toISOString(),
     },
     message: "Ready to check in — confirm identity",
   };
@@ -177,33 +185,33 @@ export async function validateCheckIn(
  * Idempotent — safe to call multiple times.
  */
 export async function confirmCheckIn(
-  attendanceId: string,
+  registrationId: string,
   repId: string,
   repRole: string,
   method: "QR_SCAN" | "MANUAL",
   token?: string
 ): Promise<ValidateResult> {
-  const attendance = await db.eventAttendance.findUnique({
-    where: { id: attendanceId },
-    include: { doctor: true, event: true, checkedInBy: true },
+  const registration = await db.eventRegistration.findUnique({
+    where: { id: registrationId },
+    include: { doctor: true, event: true, scheduledDays: { include: { checkedInBy: true } } },
   });
 
-  if (!attendance) {
-    return { ok: false, result: "INVALID_TOKEN", message: "Attendance not found" };
+  if (!registration) {
+    return { ok: false, result: "INVALID_TOKEN", message: "Registration not found" };
   }
 
   if (method === "QR_SCAN") {
     if (!token) {
-      await logAttempt(repId, "INVALID_TOKEN", attendance.id, attendance.doctorId);
+      await logAttempt(repId, "INVALID_TOKEN", registration.id, registration.doctorId);
       return { ok: false, result: "INVALID_TOKEN", message: "QR token required" };
     }
     const payload = verifyQrToken(token);
-    if (!payload || payload.aid !== attendanceId) {
-      await logAttempt(repId, "INVALID_TOKEN", attendance.id, attendance.doctorId);
+    if (!payload || payload.rid !== registrationId) {
+      await logAttempt(repId, "INVALID_TOKEN", registration.id, registration.doctorId);
       return { ok: false, result: "INVALID_TOKEN", message: "Invalid or forged QR token" };
     }
-    if (attendance.qrTokenRevoked) {
-      await logAttempt(repId, "INVALID_TOKEN", attendance.id, attendance.doctorId);
+    if (registration.qrTokenRevoked) {
+      await logAttempt(repId, "INVALID_TOKEN", registration.id, registration.doctorId);
       return { ok: false, result: "INVALID_TOKEN", message: "This QR token has been revoked" };
     }
   }
@@ -211,100 +219,109 @@ export async function confirmCheckIn(
   // Event scoping for med reps
   if (repRole === "MED_REP") {
     const assigned = await db.eventStaff.findUnique({
-      where: { userId_eventId: { userId: repId, eventId: attendance.eventId } },
+      where: { userId_eventId: { userId: repId, eventId: registration.eventId } },
     });
     if (!assigned) {
-      await logAttempt(repId, "WRONG_EVENT", attendance.id, attendance.doctorId);
+      await logAttempt(repId, "WRONG_EVENT", registration.id, registration.doctorId);
       return { ok: false, result: "WRONG_EVENT", message: "Not assigned to this event" };
     }
   }
 
-  // Check it's the right day
-  const today = todayInTimezone(attendance.event.timezone);
-  const attendanceDay = new Date(
-    `${attendance.attendanceDate.toISOString().slice(0, 10)}T00:00:00Z`
+  // Check if scheduled for today
+  const today = todayInTimezone(registration.event.timezone);
+  const todayStr = today.toISOString().slice(0, 10);
+  
+  const scheduledDay = registration.scheduledDays.find(d => 
+    d.attendanceDate.toISOString().slice(0, 10) === todayStr
   );
-  if (today.toISOString().slice(0, 10) !== attendanceDay.toISOString().slice(0, 10)) {
-    await logAttempt(repId, "WRONG_DAY", attendance.id, attendance.doctorId);
+
+  if (!scheduledDay) {
+    await logAttempt(repId, "WRONG_DAY", registration.id, registration.doctorId);
     return {
       ok: false,
       result: "WRONG_DAY",
-      message: `Scheduled for ${attendance.attendanceDate.toISOString().slice(0, 10)}, not today`,
+      message: `Not scheduled for today.`,
     };
   }
 
+  const formattedScheduledDays = registration.scheduledDays.map(d => ({
+    id: d.id,
+    attendanceDate: d.attendanceDate.toISOString(),
+    checkedInAt: d.id === scheduledDay.id ? new Date().toISOString() : (d.checkedInAt?.toISOString() ?? null),
+    checkedInByName: d.id === scheduledDay.id ? "..." : (d.checkedInBy?.name ?? null),
+  }));
+
   // Idempotent: already checked in
-  if (attendance.status === "CHECKED_IN") {
-    await logAttempt(repId, "ALREADY_CHECKED_IN", attendance.id, attendance.doctorId);
+  if (scheduledDay.checkedInAt) {
+    await logAttempt(repId, "ALREADY_CHECKED_IN", registration.id, registration.doctorId);
     return {
       ok: true,
       result: "ALREADY_CHECKED_IN",
-      attendance: {
-        id: attendance.id,
-        status: attendance.status,
-        attendanceDate: attendance.attendanceDate.toISOString(),
-        checkedInAt: attendance.checkedInAt?.toISOString() ?? null,
-        checkedInByName: attendance.checkedInBy?.name ?? null,
+      registration: {
+        id: registration.id,
+        status: registration.status,
+        scheduledDays: registration.scheduledDays.map(d => ({
+          id: d.id,
+          attendanceDate: d.attendanceDate.toISOString(),
+          checkedInAt: d.checkedInAt?.toISOString() ?? null,
+          checkedInByName: d.checkedInBy?.name ?? null,
+        })),
       },
       doctor: {
-        id: attendance.doctor.id,
-        name: attendance.doctor.name,
-        specialty: attendance.doctor.specialty,
-        photoUrl: attendance.doctor.photoUrl,
-        whatsappNumber: attendance.doctor.whatsappNumber,
+        id: registration.doctor.id,
+        name: registration.doctor.name,
+        specialty: registration.doctor.specialty,
+        photoUrl: registration.doctor.photoUrl,
+        whatsappNumber: registration.doctor.whatsappNumber,
       },
       event: {
-        id: attendance.event.id,
-        name: attendance.event.name,
-        timezone: attendance.event.timezone,
-        startDate: attendance.event.startDate.toISOString(),
-        endDate: attendance.event.endDate.toISOString(),
+        id: registration.event.id,
+        name: registration.event.name,
+        timezone: registration.event.timezone,
+        startDate: registration.event.startDate.toISOString(),
+        endDate: registration.event.endDate.toISOString(),
       },
       message: "Already checked in",
     };
   }
 
-  // Perform check-in (atomic update)
-  const updated = await db.eventAttendance.update({
-    where: { id: attendanceId },
+  // Perform check-in (atomic update on ScheduledDay)
+  await db.scheduledDay.update({
+    where: { id: scheduledDay.id },
     data: {
-      status: "CHECKED_IN",
       checkedInAt: new Date(),
       checkedInById: repId,
       checkInMethod: method,
     },
-    include: { doctor: true, event: true, checkedInBy: true },
   });
 
-  await logAttempt(repId, "SUCCESS", attendance.id, attendance.doctorId, method);
+  await logAttempt(repId, "SUCCESS", registration.id, registration.doctorId, method);
 
-  logger.info({ attendanceId, repId, method }, "[checkin] checked in");
+  logger.info({ registrationId, scheduledDayId: scheduledDay.id, repId, method }, "[checkin] checked in");
 
   return {
     ok: true,
     result: "SUCCESS",
-    attendance: {
-      id: updated.id,
-      status: updated.status,
-      attendanceDate: updated.attendanceDate.toISOString(),
-      checkedInAt: updated.checkedInAt?.toISOString() ?? null,
-      checkedInByName: updated.checkedInBy?.name ?? null,
+    registration: {
+      id: registration.id,
+      status: registration.status,
+      scheduledDays: formattedScheduledDays,
     },
     doctor: {
-      id: updated.doctor.id,
-      name: updated.doctor.name,
-      specialty: updated.doctor.specialty,
-      photoUrl: updated.doctor.photoUrl,
-      whatsappNumber: updated.doctor.whatsappNumber,
+      id: registration.doctor.id,
+      name: registration.doctor.name,
+      specialty: registration.doctor.specialty,
+      photoUrl: registration.doctor.photoUrl,
+      whatsappNumber: registration.doctor.whatsappNumber,
     },
     event: {
-      id: updated.event.id,
-      name: updated.event.name,
-      timezone: updated.event.timezone,
-      startDate: updated.event.startDate.toISOString(),
-      endDate: updated.event.endDate.toISOString(),
+      id: registration.event.id,
+      name: registration.event.name,
+      timezone: registration.event.timezone,
+      startDate: registration.event.startDate.toISOString(),
+      endDate: registration.event.endDate.toISOString(),
     },
-    message: `✓ ${updated.doctor.name} — attendance marked`,
+    message: `✓ ${registration.doctor.name} — attendance marked`,
   };
 }
 
@@ -314,7 +331,7 @@ export async function confirmCheckIn(
 async function logAttempt(
   repId: string,
   result: CheckInResult,
-  attendanceId: string | null,
+  registrationId: string | null,
   doctorId: string | null,
   method?: "QR_SCAN" | "MANUAL"
 ): Promise<void> {
@@ -323,7 +340,7 @@ async function logAttempt(
       data: {
         repId,
         result,
-        attendanceId,
+        registrationId,
         doctorId,
         deviceInfo: method ? `${method} scan` : null,
       },

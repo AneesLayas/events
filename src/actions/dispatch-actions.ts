@@ -11,54 +11,54 @@ export type ActionResult<T = void> =
   | { ok: false; error: string };
 
 /**
- * Dispatch QR + WhatsApp for a single attendance record.
- * Enqueues a job (stable jobId = attendanceId for idempotency).
+ * Dispatch QR + WhatsApp for a single registration record.
+ * Enqueues a job (stable jobId = registrationId for idempotency).
  */
-export async function dispatchAttendance(attendanceId: string): Promise<ActionResult> {
+export async function dispatchAttendance(registrationId: string): Promise<ActionResult> {
   await requireRole("ADMIN");
 
-  const attendance = await db.eventAttendance.findUnique({
-    where: { id: attendanceId },
+  const registration = await db.eventRegistration.findUnique({
+    where: { id: registrationId },
     include: { doctor: true },
   });
 
-  if (!attendance) {
-    return { ok: false, error: "Attendance not found" };
+  if (!registration) {
+    return { ok: false, error: "Registration not found" };
   }
 
-  if (attendance.status === "CANCELLED") {
-    return { ok: false, error: "Cannot dispatch a cancelled attendance" };
+  if (registration.status === "CANCELLED") {
+    return { ok: false, error: "Cannot dispatch a cancelled registration" };
   }
 
-  if (!attendance.doctor.whatsappOptIn) {
+  if (!registration.doctor.whatsappOptIn) {
     return { ok: false, error: "Doctor has not opted in to WhatsApp messages" };
   }
 
   // Idempotency: already sent
-  if (["SENT", "DELIVERED", "READ"].includes(attendance.status)) {
+  if (["SENT", "DELIVERED", "READ"].includes(registration.status)) {
     return { ok: true, data: undefined };
   }
 
   try {
     const queue = await getQueue();
-    await queue.enqueue({ attendanceId, type: "dispatch" });
-    logger.info({ attendanceId }, "[action] dispatch enqueued");
+    await queue.enqueue({ registrationId, type: "dispatch" });
+    logger.info({ registrationId }, "[action] dispatch enqueued");
 
-    revalidatePath(`/dashboard/events/${attendance.eventId}`);
+    revalidatePath(`/dashboard/events/${registration.eventId}`);
     return { ok: true, data: undefined };
   } catch (e) {
-    logger.error({ error: e, attendanceId }, "[action] dispatch enqueue failed");
+    logger.error({ error: e, registrationId }, "[action] dispatch enqueue failed");
     return { ok: false, error: "Failed to enqueue dispatch" };
   }
 }
 
 /**
- * Bulk dispatch all PENDING/FAILED attendance for an event.
+ * Bulk dispatch all PENDING/FAILED registrations for an event.
  */
 export async function dispatchEvent(eventId: string): Promise<ActionResult<{ enqueued: number }>> {
   await requireRole("ADMIN");
 
-  const pending = await db.eventAttendance.findMany({
+  const pending = await db.eventRegistration.findMany({
     where: {
       eventId,
       status: { in: ["PENDING", "QUEUED", "FAILED"] },
@@ -68,8 +68,8 @@ export async function dispatchEvent(eventId: string): Promise<ActionResult<{ enq
   });
 
   const queue = await getQueue();
-  for (const a of pending) {
-    await queue.enqueue({ attendanceId: a.id, type: "dispatch" });
+  for (const reg of pending) {
+    await queue.enqueue({ registrationId: reg.id, type: "dispatch" });
   }
 
   logger.info({ eventId, count: pending.length }, "[action] bulk dispatch enqueued");
@@ -78,34 +78,34 @@ export async function dispatchEvent(eventId: string): Promise<ActionResult<{ enq
 }
 
 /**
- * Resend a failed/lost message for a single attendance.
+ * Resend a failed/lost message for a single registration.
  * Forces re-processing even if previously SENT.
  */
-export async function resendAttendance(attendanceId: string): Promise<ActionResult> {
+export async function resendAttendance(registrationId: string): Promise<ActionResult> {
   await requireRole("ADMIN");
 
-  const attendance = await db.eventAttendance.findUnique({
-    where: { id: attendanceId },
+  const registration = await db.eventRegistration.findUnique({
+    where: { id: registrationId },
     include: { doctor: true },
   });
 
-  if (!attendance) {
-    return { ok: false, error: "Attendance not found" };
+  if (!registration) {
+    return { ok: false, error: "Registration not found" };
   }
 
-  if (!attendance.doctor.whatsappOptIn) {
+  if (!registration.doctor.whatsappOptIn) {
     return { ok: false, error: "Doctor has not opted in to WhatsApp messages" };
   }
 
   try {
     const queue = await getQueue();
-    await queue.enqueue({ attendanceId, type: "resend" });
-    logger.info({ attendanceId }, "[action] resend enqueued");
+    await queue.enqueue({ registrationId, type: "resend" });
+    logger.info({ registrationId }, "[action] resend enqueued");
 
-    revalidatePath(`/dashboard/events/${attendance.eventId}`);
+    revalidatePath(`/dashboard/events/${registration.eventId}`);
     return { ok: true, data: undefined };
   } catch (e) {
-    logger.error({ error: e, attendanceId }, "[action] resend enqueue failed");
+    logger.error({ error: e, registrationId }, "[action] resend enqueue failed");
     return { ok: false, error: "Failed to enqueue resend" };
   }
 }

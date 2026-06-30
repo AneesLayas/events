@@ -97,31 +97,43 @@ async function main() {
   });
   console.log(`✅ Med Rep assigned to event`);
 
-  // ── Sample attendance (idempotent) ──────────────
+  // ── Sample registrations + scheduled days (idempotent) ──────────────
   const crypto = await import("crypto");
   for (const [i, doctor] of doctors.entries()) {
     const date = new Date("2026-07-15");
     date.setDate(date.getDate() + i);
 
-    await prisma.eventAttendance.upsert({
+    const registration = await prisma.eventRegistration.upsert({
       where: {
-        doctorId_eventId_attendanceDate: {
+        doctorId_eventId: {
           doctorId: doctor.id,
           eventId: event.id,
-          attendanceDate: date,
         },
       },
       update: {},
       create: {
         doctorId: doctor.id,
         eventId: event.id,
-        attendanceDate: date,
         qrToken: crypto.randomBytes(32).toString("hex"),
         status: "PENDING",
       },
     });
+
+    await prisma.scheduledDay.upsert({
+      where: {
+        registrationId_attendanceDate: {
+          registrationId: registration.id,
+          attendanceDate: date,
+        },
+      },
+      update: {},
+      create: {
+        registrationId: registration.id,
+        attendanceDate: date,
+      },
+    });
   }
-  console.log(`✅ ${doctors.length} attendance records`);
+  console.log(`✅ ${doctors.length} registration records`);
 
   console.log("🎉 Seed completed!");
 }

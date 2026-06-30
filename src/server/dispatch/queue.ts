@@ -11,7 +11,7 @@ import { logger } from "@/lib/logger";
  */
 
 export interface DispatchJob {
-  attendanceId: string;
+  registrationId: string;
   type: "dispatch" | "resend";
 }
 
@@ -76,8 +76,8 @@ export async function getQueue(): Promise<QueueAdapter> {
         });
         _adapter = {
           async enqueue(job: DispatchJob) {
-            await queue.add(job.type, { attendanceId: job.attendanceId }, {
-              jobId: `dispatch-${job.attendanceId}`,
+            await queue.add(job.type, { registrationId: job.registrationId }, {
+              jobId: `dispatch-${job.registrationId}`,
               attempts: 3,
               backoff: { type: "exponential", delay: 5000 },
             });

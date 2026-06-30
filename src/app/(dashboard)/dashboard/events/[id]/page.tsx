@@ -80,8 +80,8 @@ function EventTabs({
                 <p className="font-medium text-slate-900">{event.timezone}</p>
               </div>
               <div className="card p-4 space-y-1">
-                <p className="text-xs font-medium uppercase tracking-wide text-slate-500">Scheduled attendances</p>
-                <p className="font-medium text-slate-900">{event._count.attendances}</p>
+                <p className="text-xs font-medium uppercase tracking-wide text-slate-500">Scheduled doctors</p>
+                <p className="font-medium text-slate-900">{event._count.registrations}</p>
               </div>
             </div>
             {event.description && (

@@ -41,18 +41,23 @@ export async function GET(
   if (dateStr) {
     const startOfDay = new Date(`${dateStr}T00:00:00.000Z`);
     const endOfDay = new Date(`${dateStr}T23:59:59.999Z`);
-    whereClause.attendanceDate = {
-      gte: startOfDay,
-      lte: endOfDay,
+    whereClause.scheduledDays = {
+      some: {
+        attendanceDate: {
+          gte: startOfDay,
+          lte: endOfDay,
+        }
+      }
     };
   }
 
-  // Fetch all attendances for the event (and optionally date)
-  const attendances = await db.eventAttendance.findMany({
+  // Fetch all registrations for the event (and optionally date)
+  const registrations = await db.eventRegistration.findMany({
     where: whereClause,
     include: {
       doctor: true,
       event: true,
+      scheduledDays: { orderBy: { attendanceDate: "asc" } },
     },
     orderBy: {
       doctor: {
@@ -61,21 +66,21 @@ export async function GET(
     }
   });
 
-  if (attendances.length === 0) {
-    return new NextResponse("No active attendances found for this date", { status: 404 });
+  if (registrations.length === 0) {
+    return new NextResponse("No active registrations found for this query", { status: 404 });
   }
 
   let htmlBody = "";
 
-  for (let i = 0; i < attendances.length; i++) {
-    const attendance = attendances[i];
+  for (let i = 0; i < registrations.length; i++) {
+    const registration = registrations[i];
     
     // Ensure the QR token is signed
-    let token = attendance.qrToken;
+    let token = registration.qrToken;
     if (!token || !token.includes(".")) {
-      token = signQrToken(attendance.id);
-      await db.eventAttendance.update({
-        where: { id: attendance.id },
+      token = signQrToken(registration.id);
+      await db.eventRegistration.update({
+        where: { id: registration.id },
         data: { qrToken: token },
       });
     }
@@ -85,22 +90,26 @@ export async function GET(
     const qrBase64 = `data:image/png;base64,${qrBuffer.toString("base64")}`;
 
     // Format dates nicely
-    const eventStart = attendance.event.startDate.toLocaleDateString("en-GB", {
+    const eventStart = registration.event.startDate.toLocaleDateString("en-GB", {
       day: "numeric",
       month: "long",
       year: "numeric",
     });
-    const eventEnd = attendance.event.endDate.toLocaleDateString("en-GB", {
+    const eventEnd = registration.event.endDate.toLocaleDateString("en-GB", {
       day: "numeric",
       month: "long",
       year: "numeric",
     });
-    const attendanceDate = attendance.attendanceDate.toLocaleDateString("en-GB", {
-      weekday: "long",
-      day: "numeric",
-      month: "long",
-      year: "numeric",
-    });
+    
+    const attendanceDates = registration.scheduledDays.map(d => 
+      d.attendanceDate.toLocaleDateString("en-GB", {
+        weekday: "short",
+        day: "numeric",
+        month: "short",
+        year: "numeric",
+      })
+    ).join(" & ");
+
     const issuedDate = new Date().toLocaleDateString("en-GB", {
       day: "numeric",
       month: "long",
@@ -108,8 +117,11 @@ export async function GET(
     });
 
     const isSingleDay =
-      attendance.event.startDate.toISOString().slice(0, 10) ===
-      attendance.event.endDate.toISOString().slice(0, 10);
+      registration.event.startDate.toISOString().slice(0, 10) ===
+      registration.event.endDate.toISOString().slice(0, 10);
+
+    const docName = registration.doctor.name.trim();
+    const displayName = /^dr\.?\s+/i.test(docName) ? docName : `Dr. ${docName}`;
 
     const pageHtml = `
       <div class="page">
@@ -122,7 +134,7 @@ export async function GET(
           <div class="company-info">
             <div class="company-name">AlDalil Pharma</div>
             <div class="company-sub">الدليل فارما</div>
-            <div class="company-sub" style="margin-top:6px; font-size:10px; color:#94a3b8;">Ref: ${attendance.id.slice(0, 8).toUpperCase()}</div>
+            <div class="company-sub" style="margin-top:6px; font-size:10px; color:#94a3b8;">Ref: ${registration.id.slice(0, 8).toUpperCase()}</div>
           </div>
         </div>
 
@@ -131,14 +143,14 @@ export async function GET(
 
           <div class="letter-title-wrap">
             <div class="letter-label">Official Invitation</div>
-            <div class="letter-title">${attendance.event.name}</div>
-            ${attendance.event.location ? `<div class="letter-subtitle">📍 ${attendance.event.locationUrl ? `<a href="${attendance.event.locationUrl}" target="_blank" style="color: inherit; text-decoration: none;">${attendance.event.location}</a>` : attendance.event.location}</div>` : ""}
+            <div class="letter-title">${registration.event.name}</div>
+            ${registration.event.location ? `<div class="letter-subtitle">📍 ${registration.event.locationUrl ? `<a href="${registration.event.locationUrl}" target="_blank" style="color: inherit; text-decoration: none;">${registration.event.location}</a>` : registration.event.location}</div>` : ""}
           </div>
 
           <div class="divider"></div>
 
           <p class="greeting">
-            Dear <span class="name">Dr. ${attendance.doctor.name}</span>,<br /><br />
+            Dear <span class="name">${displayName}</span>,<br /><br />
             We are honoured to extend this personal invitation to you from <strong>AlDalil Pharma</strong>.
             We would be delighted to have you join us at the upcoming medical event outlined below.
             Your attendance would be greatly valued.
@@ -148,13 +160,13 @@ export async function GET(
           <div class="info-grid">
             <div class="info-card full">
               <div class="info-label">Event</div>
-              <div class="info-value">${attendance.event.name}</div>
-              ${attendance.event.description ? `<div class="info-sub">${attendance.event.description}</div>` : ""}
+              <div class="info-value">${registration.event.name}</div>
+              ${registration.event.description ? `<div class="info-sub">${registration.event.description}</div>` : ""}
             </div>
 
             <div class="info-card">
-              <div class="info-label">Your Scheduled Date</div>
-              <div class="info-value date-highlight">${attendanceDate}</div>
+              <div class="info-label">Your Scheduled Date(s)</div>
+              <div class="info-value date-highlight">${attendanceDates}</div>
             </div>
 
             <div class="info-card">
@@ -164,20 +176,20 @@ export async function GET(
 
             <div class="info-card">
               <div class="info-label">Location</div>
-              <div class="info-value">${attendance.event.locationUrl ? `<a href="${attendance.event.locationUrl}" target="_blank" style="color: #1d4ed8; text-decoration: none;">${attendance.event.location}</a>` : attendance.event.location}</div>
+              <div class="info-value">${registration.event.locationUrl ? `<a href="${registration.event.locationUrl}" target="_blank" style="color: #1d4ed8; text-decoration: none;">${registration.event.location}</a>` : registration.event.location}</div>
             </div>
 
             <div class="info-card">
               <div class="info-label">Invitee</div>
-              <div class="info-value">Dr. ${attendance.doctor.name}</div>
-              ${attendance.doctor.specialty ? `<div class="info-sub">${attendance.doctor.specialty}</div>` : ""}
+              <div class="info-value">${displayName}</div>
+              ${registration.doctor.specialty ? `<div class="info-sub">${registration.doctor.specialty}</div>` : ""}
             </div>
           </div>
 
           <p class="body-text">
-            To confirm your attendance and complete check-in on the day of the event,
+            To confirm your attendance and complete check-in on the day(s) of the event,
             please present the QR code below to the registration desk or medical representative.
-            This QR code is unique to you and is valid only for your scheduled date.
+            This single QR code is valid for all your scheduled days.
           </p>
 
           <!-- QR Section -->
@@ -186,10 +198,10 @@ export async function GET(
               <img src="${qrBase64}" alt="Check-in QR Code" class="qr-code-img" />
             </div>
             <div class="qr-instructions">
-              <h3>Your Personal Check-In Code</h3>
+              <h3>Your Unified Check-In Code</h3>
               <div class="qr-step">
                 <div class="qr-step-num">1</div>
-                <span>Arrive at the event venue on <strong>${attendanceDate}</strong>.</span>
+                <span>Arrive at the event venue on your scheduled dates: <strong>${attendanceDates}</strong>.</span>
               </div>
               <div class="qr-step">
                 <div class="qr-step-num">2</div>
@@ -200,7 +212,7 @@ export async function GET(
                 <span>The representative will scan your code to record your attendance.</span>
               </div>
               <div class="qr-note">
-                ⚠️ This QR code is personal and non-transferable. Valid for <strong>${attendanceDate}</strong> only.
+                ⚠️ This QR code is personal and non-transferable. It covers all dates listed above.
               </div>
             </div>
           </div>
@@ -221,7 +233,7 @@ export async function GET(
 
         <div class="bottom-accent"></div>
       </div>
-      ${i < attendances.length - 1 ? '<div class="page-break"></div>' : ''}
+      ${i < registrations.length - 1 ? '<div class="page-break"></div>' : ''}
     `;
     
     htmlBody += pageHtml;
@@ -508,7 +520,7 @@ export async function GET(
 
   <!-- Print controls (screen only) -->
   <div class="print-bar no-print">
-    <div class="print-bar-info">${attendances.length} letters ready to print</div>
+    <div class="print-bar-info">${registrations.length} letters ready to print</div>
     <button class="btn btn-secondary" onclick="window.close()">✕ Close</button>
     <button class="btn btn-primary" onclick="window.print()">⬇ Download / Print PDF</button>
   </div>

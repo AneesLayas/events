@@ -28,7 +28,7 @@ export async function listEvents() {
     where: { deletedAt: null },
     orderBy: { startDate: "asc" },
     include: {
-      _count: { select: { attendances: true, staff: true } },
+      _count: { select: { registrations: true, staff: true } },
     },
   });
 }
@@ -41,7 +41,7 @@ export async function getEvent(id: string) {
   return db.event.findUnique({
     where: { id, deletedAt: null },
     include: {
-      _count: { select: { attendances: true, staff: true } },
+      _count: { select: { registrations: true, staff: true } },
     },
   });
 }
@@ -190,49 +190,59 @@ export async function getEventStats(eventId: string): Promise<EventStats | null>
   });
   if (!event) return null;
 
-  // One efficient query — aggregate in JS, same pattern as getDashboardMetrics.
-  const attendances = await db.eventAttendance.findMany({
+  // Fetch registrations with scheduled days for aggregation.
+  const registrations = await db.eventRegistration.findMany({
     where: { eventId },
-    select: { status: true, attendanceDate: true },
+    select: { status: true, scheduledDays: { select: { attendanceDate: true, checkedInAt: true } } },
   });
 
-  const scheduled = attendances.filter((a) => a.status !== "CANCELLED").length;
-  const checkedIn = attendances.filter((a) => a.status === "CHECKED_IN").length;
-  const dispatched = attendances.filter((a) =>
-    DISPATCHED_STATUSES.includes(a.status)
+  // Registration-level counts
+  const scheduled = registrations.filter((r) => r.status !== "CANCELLED").length;
+  const dispatched = registrations.filter((r) =>
+    DISPATCHED_STATUSES.includes(r.status)
   ).length;
-  const failed = attendances.filter((a) => a.status === "FAILED").length;
-  const cancelled = attendances.filter((a) => a.status === "CANCELLED").length;
+  const failed = registrations.filter((r) => r.status === "FAILED").length;
+  const cancelled = registrations.filter((r) => r.status === "CANCELLED").length;
 
-  const checkInRate = scheduled > 0 ? (checkedIn / scheduled) * 100 : 0;
-  const dispatchAttempted = dispatched + failed;
-  const dispatchSuccessRate =
-    dispatchAttempted > 0 ? (dispatched / dispatchAttempted) * 100 : 0;
-  // No-show = scheduled but not checked in (only meaningful once the day has passed,
-  // but kept consistent with the global dashboard's simple definition).
-  const noShowRate = scheduled > 0 ? ((scheduled - checkedIn) / scheduled) * 100 : 0;
-
-  // Status distribution (all statuses, including zero-count ones omitted downstream).
+  // Status distribution
   const statusCounts: Record<string, number> = {};
-  for (const a of attendances) {
-    statusCounts[a.status] = (statusCounts[a.status] ?? 0) + 1;
+  for (const r of registrations) {
+    statusCounts[r.status] = (statusCounts[r.status] ?? 0) + 1;
   }
 
-  // Per-day breakdown keyed by UTC day (attendanceDate is stored at 00:00 UTC).
+  // Day-level: flatten scheduled days for per-day and check-in stats
+  let totalScheduledDays = 0;
+  let totalCheckedInDays = 0;
   const byDay = new Map<string, EventStatsDay>();
-  for (const a of attendances) {
-    const date = a.attendanceDate.toISOString().slice(0, 10);
-    let row = byDay.get(date);
-    if (!row) {
-      row = { date, scheduled: 0, checkedIn: 0 };
-      byDay.set(date, row);
+
+  for (const r of registrations) {
+    if (r.status === "CANCELLED") continue;
+    for (const day of r.scheduledDays) {
+      const date = day.attendanceDate.toISOString().slice(0, 10);
+      let row = byDay.get(date);
+      if (!row) {
+        row = { date, scheduled: 0, checkedIn: 0 };
+        byDay.set(date, row);
+      }
+      row.scheduled += 1;
+      totalScheduledDays += 1;
+      if (day.checkedInAt) {
+        row.checkedIn += 1;
+        totalCheckedInDays += 1;
+      }
     }
-    if (a.status !== "CANCELLED") row.scheduled += 1;
-    if (a.status === "CHECKED_IN") row.checkedIn += 1;
   }
+
   const perDay = Array.from(byDay.values()).sort((a, b) =>
     a.date.localeCompare(b.date)
   );
+
+  const checkedIn = totalCheckedInDays;
+  const checkInRate = totalScheduledDays > 0 ? (totalCheckedInDays / totalScheduledDays) * 100 : 0;
+  const dispatchAttempted = dispatched + failed;
+  const dispatchSuccessRate =
+    dispatchAttempted > 0 ? (dispatched / dispatchAttempted) * 100 : 0;
+  const noShowRate = totalScheduledDays > 0 ? ((totalScheduledDays - totalCheckedInDays) / totalScheduledDays) * 100 : 0;
 
   return {
     scheduled,

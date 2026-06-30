@@ -15,14 +15,13 @@ enum Role {
   MED_REP
 }
 
-enum AttendanceStatus {
+enum RegistrationStatus {
   PENDING
   QUEUED
   SENT
   DELIVERED
   READ
   FAILED
-  CHECKED_IN
   CANCELLED
 }
 
@@ -57,7 +56,7 @@ model User {
   sessions       Session[]
   eventStaff     EventStaff[]
   checkInLogs    CheckInLog[]
-  checkedInRecords EventAttendance[] @relation("CheckedInBy")
+  checkedInDays  ScheduledDay[] @relation("CheckedInBy")
 
   @@map("users")
 }
@@ -118,8 +117,8 @@ model Doctor {
   createdAt       DateTime  @default(now())
   updatedAt       DateTime  @updatedAt
 
-  attendances EventAttendance[]
-  checkInLogs  CheckInLog[]
+  registrations EventRegistration[]
+  checkInLogs   CheckInLog[]
 
   @@index([whatsappNumber])
   @@map("doctors")
@@ -141,8 +140,8 @@ model Event {
   createdAt      DateTime  @default(now())
   updatedAt      DateTime  @updatedAt
 
-  staff       EventStaff[]
-  attendances EventAttendance[]
+  staff         EventStaff[]
+  registrations EventRegistration[]
 
   /// Check constraint: endDate >= startDate (enforced via migration SQL)
   @@map("events")
@@ -164,54 +163,73 @@ model EventStaff {
   @@map("event_staff")
 }
 
-// ── EventAttendance ────────────────────────────────
+// ── EventRegistration (one per doctor per event) ───
 
-model EventAttendance {
-  id               String            @id @default(uuid())
-  doctorId         String
-  eventId          String
-  attendanceDate   DateTime
-  qrToken          String            @unique
-  qrTokenRevoked   Boolean           @default(false)
-  qrImageUrl       String?
-  status           AttendanceStatus  @default(PENDING)
+model EventRegistration {
+  id                String             @id @default(uuid())
+  doctorId          String
+  eventId           String
+  qrToken           String             @unique
+  qrTokenRevoked    Boolean            @default(false)
+  qrImageUrl        String?
+  status            RegistrationStatus @default(PENDING)
   whatsappMessageId String?
-  failureReason    String?
-  sentAt           DateTime?
-  deliveredAt      DateTime?
-  readAt           DateTime?
-  checkedInAt      DateTime?
-  checkedInById    String?
-  checkInMethod    CheckInMethod?
-  createdAt        DateTime          @default(now())
-  updatedAt        DateTime          @updatedAt
+  failureReason     String?
+  sentAt            DateTime?
+  deliveredAt       DateTime?
+  readAt            DateTime?
+  createdAt         DateTime           @default(now())
+  updatedAt         DateTime           @updatedAt
 
-  doctor         Doctor             @relation(fields: [doctorId], references: [id], onDelete: Cascade)
-  event          Event              @relation(fields: [eventId], references: [id], onDelete: Cascade)
-  checkedInBy    User?              @relation("CheckedInBy", fields: [checkedInById], references: [id])
-  checkInLogs    CheckInLog[]
+  doctor        Doctor         @relation(fields: [doctorId], references: [id], onDelete: Cascade)
+  event         Event          @relation(fields: [eventId], references: [id], onDelete: Cascade)
+  scheduledDays ScheduledDay[]
+  checkInLogs   CheckInLog[]
 
-  @@unique([doctorId, eventId, attendanceDate])
+  @@unique([doctorId, eventId])
   @@index([eventId])
   @@index([doctorId])
   @@index([status])
-  @@map("event_attendances")
+  @@map("event_registrations")
+}
+
+// ── ScheduledDay (one per day a doctor is scheduled) ─
+
+model ScheduledDay {
+  id               String         @id @default(uuid())
+  registrationId   String
+  attendanceDate   DateTime
+  checkedInAt      DateTime?
+  checkedInById    String?
+  checkInMethod    CheckInMethod?
+  createdAt        DateTime       @default(now())
+
+  registration EventRegistration @relation(fields: [registrationId], references: [id], onDelete: Cascade)
+  checkedInBy  User?             @relation("CheckedInBy", fields: [checkedInById], references: [id])
+
+  @@unique([registrationId, attendanceDate])
+  @@index([attendanceDate])
+  @@map("scheduled_days")
 }
 
 // ── CheckInLog (audit — every scan attempt) ────────
 
 model CheckInLog {
-  id           String        @id @default(uuid())
-  attendanceId String?
-  repId        String
-  result       CheckInResult
-  scannedAt    DateTime      @default(now())
-  deviceInfo   String?
+  id               String        @id @default(uuid())
+  registrationId   String?
+  repId            String
+  result           CheckInResult
+  scannedAt        DateTime      @default(now())
+  deviceInfo       String?
 
-  attendance   EventAttendance? @relation(fields: [attendanceId], references: [id])
-  rep          User             @relation(fields: [repId], references: [id])
-  doctor       Doctor?          @relation(fields: [doctorId], references: [id], onDelete: SetNull)
+  registration EventRegistration? @relation(fields: [registrationId], references: [id])
+  rep          User               @relation(fields: [repId], references: [id])
+  doctor       Doctor?            @relation(fields: [doctorId], references: [id], onDelete: SetNull)
   doctorId     String?
 
   @@map("check_in_logs")
 }
+
+
+
+

@@ -13,11 +13,10 @@ export async function GET(
 
   const { id } = await params;
 
-  const [attendances, doctors, staff] = await Promise.all([
-    db.eventAttendance.findMany({
+  const [registrations, doctors, staff] = await Promise.all([
+    db.eventRegistration.findMany({
       where: { eventId: id, status: { not: "CANCELLED" } },
-      include: { doctor: true, checkedInBy: true },
-      orderBy: { attendanceDate: "asc" },
+      include: { doctor: true, scheduledDays: { include: { checkedInBy: true } } },
     }),
     db.doctor.findMany({
       where: { deletedAt: null },
@@ -30,33 +29,30 @@ export async function GET(
     }),
   ]);
 
-  // Group attendances by date
-  const roster: Record<string, typeof attendances> = {};
-  for (const a of attendances) {
-    const key = a.attendanceDate.toISOString().slice(0, 10);
-    if (!roster[key]) roster[key] = [];
-    roster[key].push(a);
+  // Group by date
+  const roster: Record<string, any[]> = {};
+  for (const reg of registrations) {
+    for (const day of reg.scheduledDays) {
+      const key = day.attendanceDate.toISOString().slice(0, 10);
+      if (!roster[key]) roster[key] = [];
+      roster[key].push({
+        id: reg.id,
+        scheduledDayId: day.id,
+        status: reg.status,
+        checkedInAt: day.checkedInAt?.toISOString() ?? null,
+        qrTokenRevoked: reg.qrTokenRevoked,
+        doctor: { id: reg.doctor.id, name: reg.doctor.name, whatsappNumber: reg.doctor.whatsappNumber },
+        checkedInBy: day.checkedInBy ? { id: day.checkedInBy.id, name: day.checkedInBy.name } : null,
+      });
+    }
   }
 
-  // Serialize dates for JSON
-  const serializedRoster: Record<string, Array<{
-    id: string;
-    status: string;
-    checkedInAt: string | null;
-    qrTokenRevoked: boolean;
-    doctor: { id: string; name: string; whatsappNumber: string };
-    checkedInBy: { id: string; name: string } | null;
-  }>> = {};
-  for (const [day, list] of Object.entries(roster)) {
-    serializedRoster[day] = list.map((a) => ({
-      id: a.id,
-      status: a.status,
-      checkedInAt: a.checkedInAt?.toISOString() ?? null,
-      qrTokenRevoked: a.qrTokenRevoked,
-      doctor: { id: a.doctor.id, name: a.doctor.name, whatsappNumber: a.doctor.whatsappNumber },
-      checkedInBy: a.checkedInBy ? { id: a.checkedInBy.id, name: a.checkedInBy.name } : null,
-    }));
+  // Sort doctors alphabetically
+  for (const list of Object.values(roster)) {
+    list.sort((a, b) => a.doctor.name.localeCompare(b.doctor.name));
   }
+
+  const serializedRoster = roster;
 
   return NextResponse.json({
     roster: serializedRoster,

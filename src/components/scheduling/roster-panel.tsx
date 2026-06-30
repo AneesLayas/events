@@ -13,11 +13,12 @@ import {
   TableHeader,
   TableRow,
 } from "@/components/ui/table";
-import { scheduleDoctor, cancelAttendance, getQrCodeForAttendance } from "@/actions/scheduling-actions";
+import { scheduleDoctor, cancelAttendance, getQrCodeForRegistration } from "@/actions/scheduling-actions";
 import { dispatchAttendance, resendAttendance } from "@/actions/dispatch-actions";
 
 type Attendance = {
   id: string;
+  scheduledDayId: string;
   status: string;
   checkedInAt: string | null;
   qrTokenRevoked: boolean;
@@ -97,11 +98,11 @@ export function RosterPanel({
     });
   }
 
-  function handleCancel(id: string) {
-    if (!confirm("Cancel this attendance? The QR token will be revoked.")) return;
+  function handleCancel(scheduledDayId: string) {
+    if (!confirm("Cancel this attendance? If this is the only day scheduled, the QR token will be revoked.")) return;
     setMessage(null);
     startTransition(async () => {
-      const res = await cancelAttendance(id);
+      const res = await cancelAttendance(scheduledDayId);
       if (res.ok) {
         flash("success", "Attendance cancelled");
         mutate();
@@ -141,7 +142,7 @@ export function RosterPanel({
     setQrLoading(true);
     setMessage(null);
     startTransition(async () => {
-      const res = await getQrCodeForAttendance(id);
+      const res = await getQrCodeForRegistration(id);
       setQrLoading(false);
       if (res.ok) {
         setQrPreview({ dataUrl: res.data.dataUrl, doctorName: res.data.doctorName, date: res.data.date });
@@ -161,8 +162,8 @@ export function RosterPanel({
     document.body.removeChild(link);
   }
 
-  function handleInvitationLetter(attendanceId: string) {
-    window.open(`/api/invitation/${attendanceId}`, "_blank");
+  function handleInvitationLetter(registrationId: string) {
+    window.open(`/api/invitation/${registrationId}`, "_blank");
   }
 
   function handleBulkPrintDay() {
@@ -323,7 +324,7 @@ export function RosterPanel({
                       <button onClick={() => handleInvitationLetter(a.id)} className="text-sm font-medium text-brand-600 hover:text-brand-800 transition-colors">
                         Letter
                       </button>
-                      <button onClick={() => handleCancel(a.id)} disabled={pending} className="text-sm font-medium text-red-600 hover:text-red-800 disabled:opacity-50 transition-colors">
+                      <button onClick={() => handleCancel(a.scheduledDayId)} disabled={pending} className="text-sm font-medium text-red-600 hover:text-red-800 disabled:opacity-50 transition-colors">
                         Cancel
                       </button>
                     </TableCell>

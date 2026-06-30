@@ -11,10 +11,10 @@ import { logger } from "@/lib/logger";
  * This is the fallback when a doctor can't show the QR.
  */
 const manualSchema = z.object({
-  attendanceId: z.string().min(1),
+  attendanceId: z.string().min(1), // actually registrationId, kept for backwards compat
 });
 
-// Search endpoint: find attendance by doctor name or phone for an event
+// Search endpoint: find registrations by doctor name or phone for an event
 export async function GET(request: Request) {
   const session = await auth();
   if (!session?.user) {
@@ -42,7 +42,7 @@ export async function GET(request: Request) {
     }
   }
 
-  const attendances = await db.eventAttendance.findMany({
+  const registrations = await db.eventRegistration.findMany({
     where: {
       eventId,
       status: { not: "CANCELLED" },
@@ -53,19 +53,23 @@ export async function GET(request: Request) {
         ],
       },
     },
-    include: { doctor: true },
+    include: {
+      doctor: true,
+      scheduledDays: { orderBy: { attendanceDate: "asc" } },
+    },
     take: 20,
   });
 
   return NextResponse.json({
-    results: attendances.map((a) => ({
-      attendanceId: a.id,
-      doctorName: a.doctor.name,
-      specialty: a.doctor.specialty,
-      whatsappNumber: a.doctor.whatsappNumber,
-      photoUrl: a.doctor.photoUrl,
-      status: a.status,
-      attendanceDate: a.attendanceDate.toISOString(),
+    results: registrations.map((r) => ({
+      attendanceId: r.id, // kept as attendanceId for frontend compat
+      doctorName: r.doctor.name,
+      specialty: r.doctor.specialty,
+      whatsappNumber: r.doctor.whatsappNumber,
+      photoUrl: r.doctor.photoUrl,
+      status: r.status,
+      attendanceDate: r.scheduledDays[0]?.attendanceDate.toISOString() ?? null,
+      scheduledDays: r.scheduledDays.map((d) => d.attendanceDate.toISOString().slice(0, 10)),
     })),
   });
 }
@@ -97,7 +101,8 @@ export async function POST(request: Request) {
     session.user.role,
     "MANUAL"
   );
-  logger.info({ repId: session.user.id, attendanceId: parsed.data.attendanceId, result: result.result }, "[api/checkin/manual]");
+  logger.info({ repId: session.user.id, registrationId: parsed.data.attendanceId, result: result.result }, "[api/checkin/manual]");
 
   return NextResponse.json(result);
 }
+
